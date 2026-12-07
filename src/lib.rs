@@ -24,10 +24,20 @@ pub enum NvmeError {
     QueueEmpty,
     QueueNotFound(u16),
     QueueAlreadyExists(u16),
-    InvalidLba { lba: u64, max_lba: u64 },
+    InvalidLba {
+        lba: u64,
+        max_lba: u64,
+    },
     InvalidBlockCount(u32),
-    CommandFailed { cid: u16, status: u16 },
+    CommandFailed {
+        cid: u16,
+        status: u16,
+    },
     ControllerDisabled,
+    /// Underlying I/O failure when persisting a device image.
+    Io(String),
+    /// Malformed device image.
+    Corrupt(String),
 }
 
 impl fmt::Display for NvmeError {
@@ -46,6 +56,8 @@ impl fmt::Display for NvmeError {
                 write!(f, "command {cid} failed with status code 0x{status:04x}")
             }
             Self::ControllerDisabled => write!(f, "NVMe controller is disabled"),
+            Self::Io(e) => write!(f, "io error: {e}"),
+            Self::Corrupt(m) => write!(f, "corrupt device image: {m}"),
         }
     }
 }
@@ -154,7 +166,13 @@ impl NvmeCompletion {
         }
     }
 
-    pub fn success_with_data(cid: u16, sq_id: u16, sq_head: u16, phase: bool, data: Vec<u8>) -> Self {
+    pub fn success_with_data(
+        cid: u16,
+        sq_id: u16,
+        sq_head: u16,
+        phase: bool,
+        data: Vec<u8>,
+    ) -> Self {
         Self {
             cid,
             sq_head,
@@ -197,7 +215,7 @@ pub struct NvmeQueuePair {
 
 impl NvmeQueuePair {
     pub fn new(qid: u16, size: u16) -> Result<Self, NvmeError> {
-        if size < 2 || size > 4096 {
+        if !(2..=4096).contains(&size) {
             return Err(NvmeError::InvalidQueueSize(size));
         }
         Ok(Self {
@@ -280,7 +298,11 @@ impl NvmeNamespace {
         }
         let mut result = Vec::with_capacity((count as usize) * BLOCK_SIZE);
         for i in 0..count as u64 {
-            let block = self.storage.get(&(lba + i)).copied().unwrap_or([0u8; BLOCK_SIZE]);
+            let block = self
+                .storage
+                .get(&(lba + i))
+                .copied()
+                .unwrap_or([0u8; BLOCK_SIZE]);
             result.extend_from_slice(&block);
         }
         Ok(result)
@@ -305,6 +327,13 @@ impl NvmeNamespace {
             self.storage.insert(lba + i, block);
         }
         Ok(())
+    }
+
+    /// Iterate stored (non-zero-region) blocks sorted by LBA.
+    pub fn blocks(&self) -> impl Iterator<Item = (u64, &[u8; BLOCK_SIZE])> {
+        let mut v: Vec<_> = self.storage.iter().collect();
+        v.sort_by_key(|(lba, _)| **lba);
+        v.into_iter().map(|(lba, b)| (*lba, b))
     }
 }
 
@@ -344,41 +373,65 @@ impl NvmeController {
         Ok(())
     }
 
-    pub fn process_command(&mut self, qid: u16, cmd: NvmeCommand) -> Result<NvmeCompletion, NvmeError> {
+    pub fn process_command(
+        &mut self,
+        qid: u16,
+        cmd: NvmeCommand,
+    ) -> Result<NvmeCompletion, NvmeError> {
         if !self.enabled {
             return Err(NvmeError::ControllerDisabled);
         }
 
-        let q = self.queues.get_mut(&qid).ok_or(NvmeError::QueueNotFound(qid))?;
+        let q = self
+            .queues
+            .get_mut(&qid)
+            .ok_or(NvmeError::QueueNotFound(qid))?;
         q.submit(cmd.clone())?;
 
         let cqe = match cmd.opcode {
-            0x02 => { // Read
+            0x02 => {
+                // Read
                 if let Some(ns) = self.namespaces.get(&cmd.nsid) {
                     match ns.read(cmd.lba, cmd.block_count) {
-                        Ok(data) => NvmeCompletion::success_with_data(cmd.cid, qid, q.sq_head, q.cq_phase, data),
-                        Err(_) => NvmeCompletion::error(cmd.cid, qid, q.sq_head, q.cq_phase, 0x0080),
+                        Ok(data) => NvmeCompletion::success_with_data(
+                            cmd.cid, qid, q.sq_head, q.cq_phase, data,
+                        ),
+                        Err(_) => {
+                            NvmeCompletion::error(cmd.cid, qid, q.sq_head, q.cq_phase, 0x0080)
+                        }
                     }
                 } else {
-                    NvmeCompletion::error(cmd.cid, qid, q.sq_head, q.cq_phase, 0x000B) // Invalid Namespace
+                    NvmeCompletion::error(cmd.cid, qid, q.sq_head, q.cq_phase, 0x000B)
+                    // Invalid Namespace
                 }
             }
-            0x01 => { // Write
+            0x01 => {
+                // Write
                 if let Some(ns) = self.namespaces.get_mut(&cmd.nsid) {
                     match ns.write(cmd.lba, cmd.block_count, &cmd.data_payload) {
                         Ok(()) => NvmeCompletion::success(cmd.cid, qid, q.sq_head, q.cq_phase),
-                        Err(_) => NvmeCompletion::error(cmd.cid, qid, q.sq_head, q.cq_phase, 0x0080),
+                        Err(_) => {
+                            NvmeCompletion::error(cmd.cid, qid, q.sq_head, q.cq_phase, 0x0080)
+                        }
                     }
                 } else {
                     NvmeCompletion::error(cmd.cid, qid, q.sq_head, q.cq_phase, 0x000B)
                 }
             }
-            0x00 => { // Flush
+            0x00 => {
+                // Flush
                 NvmeCompletion::success(cmd.cid, qid, q.sq_head, q.cq_phase)
             }
-            0x06 => { // Identify
+            0x06 => {
+                // Identify
                 let info = format!("Model={},SN={}", self.model_number, self.serial_number);
-                NvmeCompletion::success_with_data(cmd.cid, qid, q.sq_head, q.cq_phase, info.into_bytes())
+                NvmeCompletion::success_with_data(
+                    cmd.cid,
+                    qid,
+                    q.sq_head,
+                    q.cq_phase,
+                    info.into_bytes(),
+                )
             }
             _ => NvmeCompletion::error(cmd.cid, qid, q.sq_head, q.cq_phase, 0x0001), // Invalid Command Opcode
         };
@@ -390,6 +443,212 @@ impl NvmeController {
     pub fn poll_queue(&mut self, qid: u16) -> Option<NvmeCompletion> {
         self.queues.get_mut(&qid).and_then(|q| q.poll_completion())
     }
+
+    // ── Accessors ─────────────────────────────────────────────────────────
+
+    /// Look up a namespace by NSID.
+    pub fn namespace(&self, nsid: u32) -> Option<&NvmeNamespace> {
+        self.namespaces.get(&nsid)
+    }
+
+    /// Iterate all namespaces (sorted by NSID for determinism).
+    pub fn namespaces(&self) -> impl Iterator<Item = &NvmeNamespace> {
+        let mut v: Vec<_> = self.namespaces.values().collect();
+        v.sort_by_key(|n| n.nsid);
+        v.into_iter()
+    }
+
+    /// Iterate all queue pairs (sorted by QID).
+    pub fn queues(&self) -> impl Iterator<Item = &NvmeQueuePair> {
+        let mut v: Vec<_> = self.queues.values().collect();
+        v.sort_by_key(|q| q.qid);
+        v.into_iter()
+    }
+
+    // ── Device image persistence ──────────────────────────────────────────
+
+    /// Write the controller state to `path` in the `SIGMANVME1` line format.
+    ///
+    /// Format:
+    /// ```text
+    /// SIGMANVME1
+    /// MODEL <model>
+    /// SERIAL <serial>
+    /// ENABLED <0|1>
+    /// NS <nsid> <block_count>
+    /// BLK <nsid> <lba> <hex>
+    /// Q <qid> <size> <sq_tail> <sq_head> <cq_head> <phase>
+    /// ```
+    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
+        let mut out = String::new();
+        out.push_str("SIGMANVME1\n");
+        out.push_str(&format!("MODEL {}\n", self.model_number));
+        out.push_str(&format!("SERIAL {}\n", self.serial_number));
+        out.push_str(&format!("ENABLED {}\n", u8::from(self.enabled)));
+        for ns in self.namespaces() {
+            out.push_str(&format!("NS {} {}\n", ns.nsid, ns.block_count));
+            for (lba, block) in ns.blocks() {
+                out.push_str(&format!("BLK {} {} {}\n", ns.nsid, lba, hex_encode(block)));
+            }
+        }
+        for q in self.queues() {
+            out.push_str(&format!(
+                "Q {} {} {} {} {} {}\n",
+                q.qid,
+                q.size,
+                q.sq_tail,
+                q.sq_head,
+                q.cq_head,
+                u8::from(q.cq_phase)
+            ));
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, out)
+    }
+
+    /// Load a controller from a `save_to` image, creating it if absent.
+    pub fn load_from(path: &std::path::Path) -> Result<Self, NvmeError> {
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::new("SigmaOS-NVMe", "SIGMAOS0000"));
+            }
+            Err(e) => return Err(NvmeError::Io(e.to_string())),
+        };
+        let mut lines = text.lines();
+        if lines.next() != Some("SIGMANVME1") {
+            return Err(NvmeError::Corrupt("missing SIGMANVME1 header".into()));
+        }
+        let mut model = String::new();
+        let mut serial = String::new();
+        let mut enabled = true;
+        let mut ns_specs: Vec<(u32, u64)> = Vec::new();
+        let mut blocks: Vec<(u32, u64, [u8; BLOCK_SIZE])> = Vec::new();
+        let mut q_specs: Vec<(u16, u16, u16, u16, u16, bool)> = Vec::new();
+        for (i, line) in lines.enumerate() {
+            let n = i + 2;
+            let mut it = line.split_whitespace();
+            match it.next() {
+                Some("MODEL") => model = it.next().unwrap_or("").to_string(),
+                Some("SERIAL") => serial = it.next().unwrap_or("").to_string(),
+                Some("ENABLED") => {
+                    enabled = it.next() == Some("1");
+                }
+                Some("NS") => {
+                    let nsid = parse_u32(it.next(), n)?;
+                    let count = parse_u64(it.next(), n)?;
+                    ns_specs.push((nsid, count));
+                }
+                Some("BLK") => {
+                    let nsid = parse_u32(it.next(), n)?;
+                    let lba = parse_u64(it.next(), n)?;
+                    let hex = it.next().ok_or_else(|| {
+                        NvmeError::Corrupt(format!("line {n}: BLK missing hex payload"))
+                    })?;
+                    let raw = hex_decode(hex)
+                        .map_err(|m| NvmeError::Corrupt(format!("line {n}: bad hex: {m}")))?;
+                    if raw.len() != BLOCK_SIZE {
+                        return Err(NvmeError::Corrupt(format!(
+                            "line {n}: block payload {} bytes, expected {BLOCK_SIZE}",
+                            raw.len()
+                        )));
+                    }
+                    let mut block = [0u8; BLOCK_SIZE];
+                    block.copy_from_slice(&raw);
+                    blocks.push((nsid, lba, block));
+                }
+                Some("Q") => {
+                    let qid = parse_u16(it.next(), n)?;
+                    let size = parse_u16(it.next(), n)?;
+                    let sq_tail = parse_u16(it.next(), n)?;
+                    let sq_head = parse_u16(it.next(), n)?;
+                    let cq_head = parse_u16(it.next(), n)?;
+                    let phase = it.next() == Some("1");
+                    q_specs.push((qid, size, sq_tail, sq_head, cq_head, phase));
+                }
+                Some(other) => {
+                    return Err(NvmeError::Corrupt(format!("line {n}: unknown tag {other}")));
+                }
+                None => {}
+            }
+        }
+        if model.is_empty() || serial.is_empty() {
+            return Err(NvmeError::Corrupt("missing MODEL/SERIAL".into()));
+        }
+        let mut ctrl = Self::new(model, serial);
+        ctrl.enabled = enabled;
+        for (nsid, count) in ns_specs {
+            ctrl.add_namespace(NvmeNamespace::new(nsid, count));
+        }
+        for (nsid, lba, block) in blocks {
+            if let Some(ns) = ctrl.namespaces.get_mut(&nsid) {
+                if lba < ns.block_count {
+                    ns.storage.insert(lba, block);
+                }
+            }
+        }
+        for (qid, size, sq_tail, sq_head, cq_head, phase) in q_specs {
+            if let Some(q) = ctrl.queues.get_mut(&qid) {
+                q.sq_tail = sq_tail;
+                q.sq_head = sq_head;
+                q.cq_head = cq_head;
+                q.cq_phase = phase;
+            } else {
+                let mut q = NvmeQueuePair::new(qid, size)?;
+                q.sq_tail = sq_tail;
+                q.sq_head = sq_head;
+                q.cq_head = cq_head;
+                q.cq_phase = phase;
+                ctrl.queues.insert(qid, q);
+            }
+        }
+        Ok(ctrl)
+    }
+}
+
+// ── Persistence helpers ──────────────────────────────────────────────────────
+
+fn parse_u16(s: Option<&str>, line: usize) -> Result<u16, NvmeError> {
+    s.and_then(|v| v.parse().ok())
+        .ok_or_else(|| NvmeError::Corrupt(format!("line {line}: bad u16")))
+}
+
+fn parse_u32(s: Option<&str>, line: usize) -> Result<u32, NvmeError> {
+    s.and_then(|v| v.parse().ok())
+        .ok_or_else(|| NvmeError::Corrupt(format!("line {line}: bad u32")))
+}
+
+fn parse_u64(s: Option<&str>, line: usize) -> Result<u64, NvmeError> {
+    s.and_then(|v| v.parse().ok())
+        .ok_or_else(|| NvmeError::Corrupt(format!("line {line}: bad u64")))
+}
+
+/// Encode bytes as lowercase hex.
+pub fn hex_encode(data: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut s = String::with_capacity(data.len() * 2);
+    for &b in data {
+        s.push(HEX[(b >> 4) as usize] as char);
+        s.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    s
+}
+
+/// Decode a hex string into bytes.
+pub fn hex_decode(s: &str) -> Result<Vec<u8>, String> {
+    if !s.len().is_multiple_of(2) {
+        return Err("odd length".into());
+    }
+    let mut out = Vec::with_capacity(s.len() / 2);
+    let b = s.as_bytes();
+    for pair in b.as_chunks::<2>().0 {
+        let hi = (pair[0] as char).to_digit(16).ok_or("bad digit")?;
+        let lo = (pair[1] as char).to_digit(16).ok_or("bad digit")?;
+        out.push(((hi << 4) | lo) as u8);
+    }
+    Ok(out)
 }
 
 // ── Tests ────────────────────────────────────────────────────────────────────
