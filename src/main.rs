@@ -1,4 +1,8 @@
-//! sigmaos-nvme — CLI over the simulated NVMe controller.
+//! sigmaos-nvme — CLI over the NVMe controller model.
+//!
+//! The controller implements the NVMe 1.4 submission/completion queue and
+//! command model in userspace; state persists to a device image file
+//! (`create` initializes it, every mutation is saved back).
 //!
 //! Commands:
 //!   create --model M --serial S      initialize device image
