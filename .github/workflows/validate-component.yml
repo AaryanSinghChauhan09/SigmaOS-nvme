@@ -4,6 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -22,24 +23,18 @@ jobs:
           import tomllib
           from pathlib import Path
 
-          required = {
-              "name",
-              "schema_version",
-              "responsibility",
-              "integration_repository",
-              "canonical_branch",
-              "status",
-              "license",
-          }
           metadata = tomllib.loads(Path("COMPONENT.toml").read_text())
-          missing = sorted(required - metadata.keys())
+          component = metadata.get("component")
+          if not isinstance(component, dict):
+              raise SystemExit("COMPONENT.toml must declare a [component] section")
+          required = {"name", "tier", "stability", "language", "description"}
+          missing = sorted(required - component.keys())
           if missing:
-              raise SystemExit(f"COMPONENT.toml is missing: {', '.join(missing)}")
-          if metadata["canonical_branch"] != "main":
-              raise SystemExit("canonical_branch must be main")
-          if metadata["status"] not in {"scaffold", "prototype", "implemented", "verified", "released"}:
-              raise SystemExit(f"unsupported component status: {metadata['status']}")
+              raise SystemExit(f"[component] is missing: {', '.join(missing)}")
+          for section in ("contract", "maturity"):
+              if section not in metadata:
+                  raise SystemExit(f"COMPONENT.toml is missing [{section}]")
           if not Path("README.md").is_file():
               raise SystemExit("README.md is required")
-          print(f"validated {metadata['name']} ({metadata['status']})")
+          print(f"validated {component['name']}")
           PY

@@ -1,10 +1,22 @@
+[component]
 name = "SigmaOS-nvme"
-schema_version = 1
-responsibility = "NVMe MMIO controller, queue pairs, DMA-safe submission, and completion"
-canonical_owner = "SigmaOS-services"
-integration_repository = "https://github.com/AaryanSinghChauhan09/SigmaOS"
-capability = "nvme_driver_mmio"
-canonical_branch = "main"
+tier = 2
 stability = "beta"
-status = "Implemented"
+language = "rust"
 license = "GPL-3.0-or-later"
+description = "NVMe MMIO controller, queue pairs, DMA-safe submission, and completion"
+upstream = []
+schema_version = 1
+canonical_branch = "main"
+integration_repository = "https://github.com/AaryanSinghChauhan09/SigmaOS"
+canonical_owner = "SigmaOS-services"
+capability = "nvme_driver_mmio"
+
+[contract]
+provides = ["nvme_driver"]
+depends_on = ["SigmaOS-system"]
+
+[maturity]
+status = "Implemented"
+test_evidence = "Compiles and passes AAA unit tests"
+next_milestone = "Hardware and runtime integration"
