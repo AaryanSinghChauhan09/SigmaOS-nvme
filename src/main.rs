@@ -29,9 +29,7 @@ fn fail(msg: impl std::fmt::Display) -> ExitCode {
     ExitCode::FAILURE
 }
 
-fn usage() -> ! {
-    eprintln!(
-        "usage: sigmaos-nvme [--device PATH] <command>\n\
+const USAGE: &str = "usage: sigmaos-nvme [--device PATH] <command>\n\
          \n\
          commands:\n\
          \x20 create --model M --serial S\n\
@@ -42,9 +40,16 @@ fn usage() -> ! {
          \x20 flush <qid> <nsid>\n\
          \x20 identify <qid> [nsid]\n\
          \x20 enable | disable\n\
-         \x20 stats"
-    );
+         \x20 stats";
+
+fn usage() -> ! {
+    eprintln!("{USAGE}");
     std::process::exit(2);
+}
+
+fn help() -> ! {
+    println!("{USAGE}");
+    std::process::exit(0);
 }
 
 fn device_path(args: &[String]) -> Result<(PathBuf, Vec<String>), ExitCode> {
@@ -97,7 +102,7 @@ where
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        usage();
+        help();
     }
     let (path, rest) = match device_path(&args) {
         Ok(v) => v,
