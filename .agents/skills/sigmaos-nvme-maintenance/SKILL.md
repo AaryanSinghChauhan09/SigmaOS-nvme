@@ -1,6 +1,6 @@
 ---
 name: sigmaos-nvme-maintenance
-description: Maintain SigmaOS-nvme (system): NVMe MMIO controller, queue pairs, DMA-safe submission, and completion
+description: "Maintain SigmaOS-nvme (system): NVMe MMIO controller, queue pairs, DMA-safe submission, and completion"
 ---
 
 # SigmaOS-nvme Maintenance & Parity Skill
