@@ -4,7 +4,7 @@ NVMe MMIO controller, queue pairs, DMA-safe submission, and completion
 
 ## Overview
 
-`SigmaOS-nvme` is a SigmaOS component repository. It follows the fleet-wide
+`SigmaOS-nvme` — NVMe MMIO controller, queue pairs, DMA-safe submission, and completion. It follows the fleet-wide
 engineering principles: single responsibility, fail-fast errors, secure
 defaults, AAA-tested code, and SigmaOS identity only.
 
