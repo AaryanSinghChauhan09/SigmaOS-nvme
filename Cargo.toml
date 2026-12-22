@@ -2,7 +2,7 @@
 name = "nvme"
 version = "0.1.0"
 edition = "2021"
-description = "SigmaOS SigmaOS-nvme component"
+description = "NVMe MMIO controller, queue pairs, DMA-safe submission, and completion"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/AaryanSinghChauhan09/SigmaOS-nvme"
 
