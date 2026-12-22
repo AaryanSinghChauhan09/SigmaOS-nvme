@@ -4,7 +4,7 @@ NVMe MMIO controller, queue pairs, DMA-safe submission, and completion
 
 ## Component contract
 
-- **Provides:** nvme_driver
+- **Provides:** `nvme_driver`
 - **Depends on:** SigmaOS-system
 - **Maturity:** Implemented
 - **Language:** rust
