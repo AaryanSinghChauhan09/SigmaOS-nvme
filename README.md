@@ -3,7 +3,7 @@
 - **Description:** NVMe MMIO controller, queue pairs, DMA-safe submission, and completion
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~1027 non-empty LOC
-- **Tests:** none detected
+- **Tests:** inline/unit tests detected
 - **Provides:** `nvme_driver`
 - **Depends on:** `SigmaOS-system`
 
